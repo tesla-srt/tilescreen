@@ -1,8 +1,8 @@
 package app.tilescreen.ui;
 
-import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -15,25 +15,20 @@ import app.tilescreen.core.Json;
 
 /**
  * Universal Remote plugin:
- * - "remote": 3-row Android TV + Kodi layout with borderless large icons, deep-dark clean touchpad,
+ * - "remote": 3-row Android TV + Kodi layout with borderless large icons, theme-aware touchpad,
  *   muted blooming press ripples, continuous-repeat swipe, and configurable hold actions.
- * - "ir_bar": Compact 1-row IR control strip (Soundbar popup, TV Power 1-tap, TV Controls popup)
- *   using HAIR button.press entities with customizable entity IDs and MDI icons.
  */
 final class UniversalRemotePlugin extends PluginKit.Plugin {
-    UniversalRemotePlugin() { super("universal_remote", "0.3.0"); }
+    UniversalRemotePlugin() { super("universal_remote", "0.3.1"); }
 
     @Override
-    String[] tiles() { return new String[]{"remote", "ir_bar"}; }
+    String[] tiles() { return new String[]{"remote"}; }
 
     @Override
-    String cardTitle(String card) {
-        if ("soundbar_card".equals(card)) return "Soundbar";
-        if ("tv_card".equals(card)) return "TV Controls";
-        return "";
-    }
+    String cardTitle(String card) { return ""; }
 
-    private static final int PAD_DARK = 0xFF101114;
+    private static final long MAX_REPEAT_MS = 15000L;
+    private static final long DRAW_STALE_MS = 600L;
 
     private static final class PadState {
         boolean active;
@@ -44,6 +39,7 @@ final class UniversalRemotePlugin extends PluginKit.Plugin {
         long releaseMs;
         long holdDurationMs;
         long lastStepMs;
+        long lastDrawMs;
         String repeatKey;
         Runnable holdTimer;
         Runnable repeatTimer;
@@ -62,25 +58,26 @@ final class UniversalRemotePlugin extends PluginKit.Plugin {
     }
 
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private final Path clipPath = new Path();
     private final Map<String, long[]> flashes = new HashMap<String, long[]>();
     private final Map<String, BloomState> blooms = new HashMap<String, BloomState>();
     private final Map<Integer, PadState> pads = new HashMap<Integer, PadState>();
 
+    private static boolean isEmpty(String s) {
+        return s == null || s.trim().length() == 0;
+    }
+
     private boolean sendRemoteKey(PluginKit.Ctx c, String remoteId, String key, String flashId) {
+        if (isEmpty(remoteId)) return false;
         Map<String, String> data = new LinkedHashMap<String, String>();
         data.put("entity_id", remoteId);
         data.put("command", key);
         return dispatch(c, "remote.send_command", data, flashId);
     }
 
-    private boolean pressButton(PluginKit.Ctx c, String entityId, String flashId) {
-        Map<String, String> data = new LinkedHashMap<String, String>();
-        data.put("entity_id", entityId);
-        return dispatch(c, "button.press", data, flashId);
-    }
-
     private boolean sendMediaPlayer(PluginKit.Ctx c, String service, String mediaPlayerId,
                                     String extraKey, String extraVal, String flashId) {
+        if (isEmpty(mediaPlayerId)) return false;
         Map<String, String> data = new LinkedHashMap<String, String>();
         data.put("entity_id", mediaPlayerId);
         if (extraKey != null && extraVal != null) {
@@ -90,14 +87,18 @@ final class UniversalRemotePlugin extends PluginKit.Plugin {
     }
 
     private boolean sendAdb(PluginKit.Ctx c, String adbEntity, String command, String flashId) {
+        if (isEmpty(adbEntity) || isEmpty(command)) return false;
         Map<String, String> data = new LinkedHashMap<String, String>();
         data.put("entity_id", adbEntity);
         data.put("command", command);
         return dispatch(c, "androidtv.adb_command", data, flashId);
     }
 
-    private boolean runScript(PluginKit.Ctx c, String scriptService, String flashId) {
-        return dispatch(c, scriptService, new LinkedHashMap<String, String>(), flashId);
+    private boolean runScript(PluginKit.Ctx c, String scriptEntity, String flashId) {
+        if (isEmpty(scriptEntity)) return false;
+        Map<String, String> data = new LinkedHashMap<String, String>();
+        data.put("entity_id", scriptEntity);
+        return dispatch(c, "script.turn_on", data, flashId);
     }
 
     private boolean dispatch(PluginKit.Ctx c, String service, Map<String, String> data, String flashId) {
@@ -118,14 +119,30 @@ final class UniversalRemotePlugin extends PluginKit.Plugin {
     private int padGround(PluginKit.Ctx c, String flashId) {
         long[] f = flashes.get(c.index + ":" + flashId);
         if (f != null && SystemClock.uptimeMillis() < f[0]) {
-            return f[1] == 1 ? 0xFF1A2A40 : Style.RED;
+            int tint = f[1] == 1 ? Style.BLUE : Style.RED;
+            return (0x28 << 24) | (tint & 0x00FFFFFF);
         }
-        return PAD_DARK;
+        return (0x14 << 24) | (c.ink & 0x00FFFFFF);
     }
 
     private boolean isLit(PluginKit.Ctx c, String flashId, boolean on) {
         long[] f = flashes.get(c.index + ":" + flashId);
         return on || (f != null && SystemClock.uptimeMillis() < f[0]);
+    }
+
+    private void drawBloom(PluginKit.Ctx c, RectF r, float rad, float cx, float cy, float currentRad, float alpha) {
+        int mutedBlue = (Math.round(0x38 * alpha) << 24) | (Style.BLUE & 0x00FFFFFF);
+        c.fill.setColor(mutedBlue);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN_MR2) {
+            clipPath.rewind();
+            clipPath.addRoundRect(r, rad, rad, Path.Direction.CW);
+            c.c.save();
+            c.c.clipPath(clipPath);
+            c.c.drawCircle(cx, cy, currentRad, c.fill);
+            c.c.restore();
+        } else {
+            c.c.drawRoundRect(r, rad, rad, c.fill);
+        }
     }
 
     private void drawButton(final PluginKit.Ctx c, final RectF r, String icon, final String flashId,
@@ -160,14 +177,7 @@ final class UniversalRemotePlugin extends PluginKit.Plugin {
             }
 
             if (b != null) {
-                int mutedBlue = (Math.round(0x38 * alpha) << 24) | 0x3b82f6;
-                c.fill.setColor(mutedBlue);
-                Path clipPath = new Path();
-                clipPath.addRoundRect(r, rad, rad, Path.Direction.CW);
-                c.c.save();
-                c.c.clipPath(clipPath);
-                c.c.drawCircle(b.cx, b.cy, currentRad, c.fill);
-                c.c.restore();
+                drawBloom(c, r, rad, b.cx, b.cy, currentRad, alpha);
                 if (!b.fired || !b.holding) {
                     c.host.redraw(20);
                 }
@@ -235,48 +245,28 @@ final class UniversalRemotePlugin extends PluginKit.Plugin {
         });
     }
 
-    // ---- Shared IR option helpers (edit defaults on lines 249-269) ----
-
-    private static String sbPowerBtn(PluginKit.Ctx c)    { return c.option("sb_power_btn", "button.lg_eclair_power_on"); }
-    private static String sbBassDownBtn(PluginKit.Ctx c) { return c.option("sb_bass_down_btn", "button.lg_eclair_bass_down"); }
-    private static String sbBassUpBtn(PluginKit.Ctx c)   { return c.option("sb_bass_up_btn", "button.lg_eclair_bass_up"); }
-    private static String tvPowerBtn(PluginKit.Ctx c)    { return c.option("tv_power_btn", "button.lg_living_room_tv_power_on"); }
-    private static String tvSourceBtn(PluginKit.Ctx c)   { return c.option("tv_source_btn", "button.lg_living_room_tv_source_input"); }
-    private static String tvLeftBtn(PluginKit.Ctx c)     { return c.option("tv_left_btn", "button.lg_living_room_tv_left"); }
-    private static String tvSelectBtn(PluginKit.Ctx c)   { return c.option("tv_select_btn", "button.lg_living_room_tv_select"); }
-    private static String tvRightBtn(PluginKit.Ctx c)    { return c.option("tv_right_btn", "button.lg_living_room_tv_right"); }
-
-    private static String sbTriggerIcon(PluginKit.Ctx c) { return c.option("sb_trigger_icon", "speaker"); }
-    private static String tvPowerIcon(PluginKit.Ctx c)   { return c.option("tv_power_icon", "television"); }
-    private static String tvTriggerIcon(PluginKit.Ctx c) { return c.option("tv_trigger_icon", "video-input-hdmi"); }
-    private static String sbPowerIcon(PluginKit.Ctx c)   { return c.option("sb_power_icon", "power"); }
-    private static String sbBassDownIcon(PluginKit.Ctx c){ return c.option("sb_bass_down_icon", "minus"); }
-    private static String sbBassUpIcon(PluginKit.Ctx c)  { return c.option("sb_bass_up_icon", "plus"); }
-    private static String tvCardPowerIcon(PluginKit.Ctx c){ return c.option("tv_card_power_icon", "power"); }
-    private static String tvSourceIcon(PluginKit.Ctx c)  { return c.option("tv_source_icon", "video-input-hdmi"); }
-    private static String tvLeftIcon(PluginKit.Ctx c)    { return c.option("tv_left_icon", "chevron-left"); }
-    private static String tvSelectIcon(PluginKit.Ctx c)  { return c.option("tv_select_icon", "checkbox-blank-circle-outline"); }
-    private static String tvRightIcon(PluginKit.Ctx c)   { return c.option("tv_right_icon", "chevron-right"); }
-
     @Override
     boolean drawTile(String tile, final PluginKit.Ctx c) {
         if ("remote".equals(tile)) {
             return drawRemoteTile(c);
         }
-        if ("ir_bar".equals(tile)) {
-            return drawIrBarTile(c);
-        }
+        return false;
+    }
+
+    @Override
+    boolean drawCard(String card, final PluginKit.Ctx c) {
         return false;
     }
 
     private boolean drawRemoteTile(final PluginKit.Ctx c) {
-        final String remoteId = c.option("remote_id", "remote.living_room_tv");
-        final String defaultMp = c.entity != null && c.entity.startsWith("media_player.")
-                ? c.entity : "media_player.living_room_tv_remote";
+        final String defaultRemote = c.entity != null && c.entity.startsWith("remote.") ? c.entity : "";
+        final String defaultMp = c.entity != null && c.entity.startsWith("media_player.") ? c.entity : "";
+
+        final String remoteId = c.option("remote_id", defaultRemote);
         final String mediaPlayerId = c.option("media_player_id", defaultMp);
-        final String adbEntity = c.option("adb_entity", "media_player.living_room_living_room_tv_adb");
-        final String launchKodi = c.option("launch_kodi_script", "script.living_room_launch_kodi");
-        final String stopKodi = c.option("stop_kodi_script", "script.force_stop_kodi_living_room");
+        final String adbEntity = c.option("adb_entity", "");
+        final String launchKodi = c.option("launch_kodi_script", "");
+        final String stopKodi = c.option("stop_kodi_script", "");
         final boolean volViaMediaPlayer = c.flag("volume_via_media_player", true);
 
         final long backHoldMs = (long) Math.max(100.0, c.number("back_hold_ms", 300.0));
@@ -317,8 +307,10 @@ final class UniversalRemotePlugin extends PluginKit.Plugin {
                 new Runnable() { public void run() { runScript(c, launchKodi, "launch_kodi"); } },
                 new Runnable() {
                     public void run() {
-                        c.host.say("Force stopping Kodi");
-                        runScript(c, stopKodi, "launch_kodi");
+                        if (!isEmpty(stopKodi)) {
+                            c.host.say("Force stopping Kodi");
+                            runScript(c, stopKodi, "launch_kodi");
+                        }
                     }
                 },
                 launchKodiHoldMs);
@@ -343,7 +335,7 @@ final class UniversalRemotePlugin extends PluginKit.Plugin {
         drawButton(c, new RectF(volLeft, row2Top, b.right, row2Top + volBtnH), "volume-plus", "vol_up", false, volIconScale,
                 new Runnable() {
                     public void run() {
-                        if (volViaMediaPlayer) {
+                        if (volViaMediaPlayer && !isEmpty(mediaPlayerId)) {
                             sendMediaPlayer(c, "media_player.volume_up", mediaPlayerId, null, null, "vol_up");
                         } else {
                             sendRemoteKey(c, remoteId, "VOLUME_UP", "vol_up");
@@ -355,7 +347,7 @@ final class UniversalRemotePlugin extends PluginKit.Plugin {
                 "volume-off", "vol_mute", isMuted, volIconScale,
                 new Runnable() {
                     public void run() {
-                        if (volViaMediaPlayer) {
+                        if (volViaMediaPlayer && !isEmpty(mediaPlayerId)) {
                             sendMediaPlayer(c, "media_player.volume_mute", mediaPlayerId,
                                     "is_volume_muted", String.valueOf(!isMuted), "vol_mute");
                         } else {
@@ -368,7 +360,7 @@ final class UniversalRemotePlugin extends PluginKit.Plugin {
                 "volume-minus", "vol_down", false, volIconScale,
                 new Runnable() {
                     public void run() {
-                        if (volViaMediaPlayer) {
+                        if (volViaMediaPlayer && !isEmpty(mediaPlayerId)) {
                             sendMediaPlayer(c, "media_player.volume_down", mediaPlayerId, null, null, "vol_down");
                         } else {
                             sendRemoteKey(c, remoteId, "VOLUME_DOWN", "vol_down");
@@ -407,94 +399,15 @@ final class UniversalRemotePlugin extends PluginKit.Plugin {
         return true;
     }
 
-    private boolean drawIrBarTile(final PluginKit.Ctx c) {
-        RectF b = c.box;
-        float gap = Math.max(c.u * 0.8f, 1.2f * c.mm);
-        float colW = (b.width() - 2 * gap) / 3f;
-        float iconScale = 0.72f;
-
-        drawButton(c, cell(b.left, b.top, colW, b.height(), 0, gap), sbTriggerIcon(c), "ir_sb_trigger", false, iconScale,
-                new Runnable() {
-                    public void run() {
-                        c.host.openCard("universal_remote", "soundbar_card", c.entity, c.index);
-                    }
-                }, null, 0);
-
-        drawButton(c, cell(b.left, b.top, colW, b.height(), 1, gap), tvPowerIcon(c), "ir_tv_power", false, iconScale,
-                new Runnable() {
-                    public void run() {
-                        pressButton(c, tvPowerBtn(c), "ir_tv_power");
-                    }
-                }, null, 0);
-
-        drawButton(c, cell(b.left, b.top, colW, b.height(), 2, gap), tvTriggerIcon(c), "ir_tv_trigger", false, iconScale,
-                new Runnable() {
-                    public void run() {
-                        c.host.openCard("universal_remote", "tv_card", c.entity, c.index);
-                    }
-                }, null, 0);
-
-        return true;
-    }
-
-    @Override
-    boolean drawCard(String card, final PluginKit.Ctx c) {
-        if ("soundbar_card".equals(card)) {
-            drawCardRow(c,
-                    new String[]{sbPowerIcon(c), sbBassDownIcon(c), sbBassUpIcon(c)},
-                    new String[]{"Power", "Bass -", "Bass +"},
-                    new String[]{"card_sb_power", "card_sb_bass_down", "card_sb_bass_up"},
-                    new Runnable[]{
-                            new Runnable() { public void run() { pressButton(c, sbPowerBtn(c), "card_sb_power"); } },
-                            new Runnable() { public void run() { pressButton(c, sbBassDownBtn(c), "card_sb_bass_down"); } },
-                            new Runnable() { public void run() { pressButton(c, sbBassUpBtn(c), "card_sb_bass_up"); } }
-                    });
-            return true;
-        }
-
-        if ("tv_card".equals(card)) {
-            drawCardRow(c,
-                    new String[]{tvCardPowerIcon(c), tvSourceIcon(c), tvLeftIcon(c), tvSelectIcon(c), tvRightIcon(c)},
-                    new String[]{"Power", "Source", "Left", "Select", "Right"},
-                    new String[]{"card_tv_power", "card_tv_source", "card_tv_left", "card_tv_select", "card_tv_right"},
-                    new Runnable[]{
-                            new Runnable() { public void run() { pressButton(c, tvPowerBtn(c), "card_tv_power"); } },
-                            new Runnable() { public void run() { pressButton(c, tvSourceBtn(c), "card_tv_source"); } },
-                            new Runnable() { public void run() { pressButton(c, tvLeftBtn(c), "card_tv_left"); } },
-                            new Runnable() { public void run() { pressButton(c, tvSelectBtn(c), "card_tv_select"); } },
-                            new Runnable() { public void run() { pressButton(c, tvRightBtn(c), "card_tv_right"); } }
-                    });
-            return true;
-        }
-
-        return false;
-    }
-
-    private void drawCardRow(PluginKit.Ctx c, String[] icons, String[] labels, String[] flashIds, Runnable[] actions) {
-        RectF b = c.box;
-        int count = icons.length;
-        float gap = Math.max(c.u, 1.8f * c.mm);
-        float labelSize = Math.min(c.fs * 0.85f, 3.2f * c.mm);
-        float labelSpace = labelSize * 1.6f;
-
-        float btnW = (b.width() - (count - 1) * gap) / count;
-        float btnH = Math.min(b.height() - labelSpace - gap, btnW * 1.15f);
-        float totalH = btnH + labelSpace;
-        float top = b.centerY() - totalH / 2f;
-
-        for (int i = 0; i < count; i++) {
-            RectF r = cell(b.left, top, btnW, btnH, i, gap);
-            drawButton(c, r, icons[i], flashIds[i], false, 0.62f, actions[i], null, 0);
-            c.words(labels[i], r.centerX(), r.bottom + labelSize * 1.25f, labelSize, c.dim, c.regular, Paint.Align.CENTER);
-        }
-    }
-
     private void drawTouchpad(final PluginKit.Ctx c, final RectF r, final String remoteId, final String adbEntity) {
         c.fill.setColor(padGround(c, "pad"));
         float rad = Math.min(r.width(), r.height()) * 0.12f;
         c.c.drawRoundRect(r, rad, rad, c.fill);
 
         PadState activePad = pads.get(c.index);
+        if (activePad != null) {
+            activePad.lastDrawMs = SystemClock.uptimeMillis();
+        }
         if (activePad != null && !activePad.moved && activePad.holdDurationMs > 0
                 && (activePad.active || activePad.releaseMs > 0)) {
             long now = SystemClock.uptimeMillis();
@@ -518,14 +431,7 @@ final class UniversalRemotePlugin extends PluginKit.Plugin {
             }
 
             if (alpha > 0f) {
-                int mutedBlue = (Math.round(0x38 * alpha) << 24) | 0x3b82f6;
-                c.fill.setColor(mutedBlue);
-                Path clipPath = new Path();
-                clipPath.addRoundRect(r, rad, rad, Path.Direction.CW);
-                c.c.save();
-                c.c.clipPath(clipPath);
-                c.c.drawCircle(r.centerX(), r.centerY(), currentRad, c.fill);
-                c.c.restore();
+                drawBloom(c, r, rad, r.centerX(), r.centerY(), currentRad, alpha);
                 if ((activePad.active && !activePad.holdFired) || fading) {
                     c.host.redraw(20);
                 }
@@ -556,6 +462,7 @@ final class UniversalRemotePlugin extends PluginKit.Plugin {
                         st.anchorX = x;
                         st.anchorY = y;
                         st.startMs = SystemClock.uptimeMillis();
+                        st.lastDrawMs = st.startMs;
                         st.holdDurationMs = padHoldMs;
                         st.lastStepMs = 0;
                         final PadState current = st;
@@ -567,7 +474,9 @@ final class UniversalRemotePlugin extends PluginKit.Plugin {
                         }
                         current.holdTimer = new Runnable() {
                             public void run() {
-                                if (current.active && !current.moved && !current.holdFired) {
+                                long now = SystemClock.uptimeMillis();
+                                if (current.active && !current.moved && !current.holdFired
+                                        && (now - current.lastDrawMs) <= DRAW_STALE_MS) {
                                     current.holdFired = true;
                                     sendAdb(c, adbEntity, padHoldAdb, "pad");
                                 }
@@ -617,11 +526,17 @@ final class UniversalRemotePlugin extends PluginKit.Plugin {
                         }
                         current.repeatTimer = new Runnable() {
                             public void run() {
-                                if (current.active && current.repeatKey != null && !current.holdFired) {
-                                    sendRemoteKey(c, remoteId, current.repeatKey, "pad");
-                                    current.lastStepMs = SystemClock.uptimeMillis();
-                                    handler.postDelayed(this, minIntervalMs);
+                                long t = SystemClock.uptimeMillis();
+                                if (!current.active || current.repeatKey == null || current.holdFired
+                                        || (t - current.lastDrawMs) > DRAW_STALE_MS
+                                        || (t - current.startMs) > MAX_REPEAT_MS) {
+                                    current.active = false;
+                                    current.repeatKey = null;
+                                    return;
                                 }
+                                sendRemoteKey(c, remoteId, current.repeatKey, "pad");
+                                current.lastStepMs = t;
+                                handler.postDelayed(this, minIntervalMs);
                             }
                         };
                         handler.postDelayed(current.repeatTimer, minIntervalMs);
