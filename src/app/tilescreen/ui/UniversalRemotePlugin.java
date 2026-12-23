@@ -7,8 +7,10 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 import app.tilescreen.core.Json;
@@ -17,11 +19,11 @@ import app.tilescreen.core.Json;
  * Universal Remote plugin:
  * - "remote": 3-row Android TV + Kodi layout with borderless large icons, deep-dark clean touchpad,
  *   muted blooming press ripples, continuous-repeat swipe, and configurable hold actions.
- * - "ir_bar": Compact 1-row IR control strip (Soundbar popup, TV Power 1-tap, TV Controls popup)
- *   using HAIR button.press entities with customizable entity IDs and MDI icons.
+ * - "ir_bar": Compact 1-row bar (Soundbar card, Quick-Launch Apps card, TV Controls card)
+ *   with customizable entity IDs, MDI icons, and an extensible app launcher list.
  */
 final class UniversalRemotePlugin extends PluginKit.Plugin {
-    UniversalRemotePlugin() { super("universal_remote", "0.3.0"); }
+    UniversalRemotePlugin() { super("universal_remote", "0.3.1"); }
 
     @Override
     String[] tiles() { return new String[]{"remote", "ir_bar"}; }
@@ -29,6 +31,7 @@ final class UniversalRemotePlugin extends PluginKit.Plugin {
     @Override
     String cardTitle(String card) {
         if ("soundbar_card".equals(card)) return "Soundbar";
+        if ("apps_card".equals(card)) return "Apps";
         if ("tv_card".equals(card)) return "TV Controls";
         return "";
     }
@@ -61,6 +64,17 @@ final class UniversalRemotePlugin extends PluginKit.Plugin {
         Runnable timer;
     }
 
+    private static final class AppEntry {
+        final String label;
+        final String icon;
+        final String target;
+        AppEntry(String label, String icon, String target) {
+            this.label = label;
+            this.icon = icon;
+            this.target = target;
+        }
+    }
+
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Map<String, long[]> flashes = new HashMap<String, long[]>();
     private final Map<String, BloomState> blooms = new HashMap<String, BloomState>();
@@ -71,6 +85,13 @@ final class UniversalRemotePlugin extends PluginKit.Plugin {
         data.put("entity_id", remoteId);
         data.put("command", key);
         return dispatch(c, "remote.send_command", data, flashId);
+    }
+
+    private boolean launchRemoteActivity(PluginKit.Ctx c, String remoteId, String activity, String flashId) {
+        Map<String, String> data = new LinkedHashMap<String, String>();
+        data.put("entity_id", remoteId);
+        data.put("activity", activity);
+        return dispatch(c, "remote.turn_on", data, flashId);
     }
 
     private boolean pressButton(PluginKit.Ctx c, String entityId, String flashId) {
@@ -98,6 +119,22 @@ final class UniversalRemotePlugin extends PluginKit.Plugin {
 
     private boolean runScript(PluginKit.Ctx c, String scriptService, String flashId) {
         return dispatch(c, scriptService, new LinkedHashMap<String, String>(), flashId);
+    }
+
+    private boolean launchApp(PluginKit.Ctx c, String target, String flashId) {
+        String t = target == null ? "" : target.trim();
+        if (t.startsWith("script.")) {
+            return runScript(c, t, flashId);
+        }
+        if (t.startsWith("button.")) {
+            return pressButton(c, t, flashId);
+        }
+        if (t.startsWith("adb:")) {
+            String adbEntity = c.option("adb_entity", "media_player.living_room_living_room_tv_adb");
+            return sendAdb(c, adbEntity, t.substring(4).trim(), flashId);
+        }
+        String remoteId = c.option("remote_id", "remote.living_room_tv");
+        return launchRemoteActivity(c, remoteId, t, flashId);
     }
 
     private boolean dispatch(PluginKit.Ctx c, String service, Map<String, String> data, String flashId) {
@@ -235,7 +272,12 @@ final class UniversalRemotePlugin extends PluginKit.Plugin {
         });
     }
 
-    // ---- Shared IR option helpers (edit defaults on lines 249-269) ----
+    // ---- Shared IR & Apps option helpers ----
+
+    private static final String DEFAULT_APPS =
+            "YouTube|youtube|https://www.youtube.com, " +
+            "Netflix|netflix|https://www.netflix.com/title, " +
+            "Kodi|kodi|script.living_room_launch_kodi";
 
     private static String sbPowerBtn(PluginKit.Ctx c)    { return c.option("sb_power_btn", "button.lg_eclair_power_on"); }
     private static String sbBassDownBtn(PluginKit.Ctx c) { return c.option("sb_bass_down_btn", "button.lg_eclair_bass_down"); }
@@ -246,17 +288,36 @@ final class UniversalRemotePlugin extends PluginKit.Plugin {
     private static String tvSelectBtn(PluginKit.Ctx c)   { return c.option("tv_select_btn", "button.lg_living_room_tv_select"); }
     private static String tvRightBtn(PluginKit.Ctx c)    { return c.option("tv_right_btn", "button.lg_living_room_tv_right"); }
 
-    private static String sbTriggerIcon(PluginKit.Ctx c) { return c.option("sb_trigger_icon", "speaker"); }
-    private static String tvPowerIcon(PluginKit.Ctx c)   { return c.option("tv_power_icon", "television"); }
-    private static String tvTriggerIcon(PluginKit.Ctx c) { return c.option("tv_trigger_icon", "video-input-hdmi"); }
-    private static String sbPowerIcon(PluginKit.Ctx c)   { return c.option("sb_power_icon", "power"); }
-    private static String sbBassDownIcon(PluginKit.Ctx c){ return c.option("sb_bass_down_icon", "minus"); }
-    private static String sbBassUpIcon(PluginKit.Ctx c)  { return c.option("sb_bass_up_icon", "plus"); }
-    private static String tvCardPowerIcon(PluginKit.Ctx c){ return c.option("tv_card_power_icon", "power"); }
-    private static String tvSourceIcon(PluginKit.Ctx c)  { return c.option("tv_source_icon", "video-input-hdmi"); }
-    private static String tvLeftIcon(PluginKit.Ctx c)    { return c.option("tv_left_icon", "chevron-left"); }
-    private static String tvSelectIcon(PluginKit.Ctx c)  { return c.option("tv_select_icon", "checkbox-blank-circle-outline"); }
-    private static String tvRightIcon(PluginKit.Ctx c)   { return c.option("tv_right_icon", "chevron-right"); }
+    private static String sbTriggerIcon(PluginKit.Ctx c)   { return c.option("sb_trigger_icon", "speaker"); }
+    private static String appsTriggerIcon(PluginKit.Ctx c) { return c.option("apps_trigger_icon", "apps"); }
+    private static String tvTriggerIcon(PluginKit.Ctx c)   { return c.option("tv_trigger_icon", "television"); }
+    private static String sbPowerIcon(PluginKit.Ctx c)     { return c.option("sb_power_icon", "power"); }
+    private static String sbBassDownIcon(PluginKit.Ctx c)  { return c.option("sb_bass_down_icon", "minus"); }
+    private static String sbBassUpIcon(PluginKit.Ctx c)    { return c.option("sb_bass_up_icon", "plus"); }
+    private static String tvCardPowerIcon(PluginKit.Ctx c) { return c.option("tv_card_power_icon", "power"); }
+    private static String tvSourceIcon(PluginKit.Ctx c)    { return c.option("tv_source_icon", "video-input-hdmi"); }
+    private static String tvLeftIcon(PluginKit.Ctx c)      { return c.option("tv_left_icon", "chevron-left"); }
+    private static String tvSelectIcon(PluginKit.Ctx c)    { return c.option("tv_select_icon", "checkbox-blank-circle-outline"); }
+    private static String tvRightIcon(PluginKit.Ctx c)     { return c.option("tv_right_icon", "chevron-right"); }
+
+    private static List<AppEntry> parseApps(PluginKit.Ctx c) {
+        String raw = c.option("apps", DEFAULT_APPS);
+        if (raw == null || raw.trim().length() == 0) raw = DEFAULT_APPS;
+        List<AppEntry> out = new ArrayList<AppEntry>();
+        String[] entries = raw.split(",");
+        for (String entry : entries) {
+            String[] parts = entry.split("\\|");
+            if (parts.length >= 3) {
+                String label = parts[0].trim();
+                String icon = parts[1].trim();
+                String target = parts[2].trim();
+                if (label.length() > 0 && icon.length() > 0 && target.length() > 0) {
+                    out.add(new AppEntry(label, icon, target));
+                }
+            }
+        }
+        return out;
+    }
 
     @Override
     boolean drawTile(String tile, final PluginKit.Ctx c) {
@@ -420,10 +481,10 @@ final class UniversalRemotePlugin extends PluginKit.Plugin {
                     }
                 }, null, 0);
 
-        drawButton(c, cell(b.left, b.top, colW, b.height(), 1, gap), tvPowerIcon(c), "ir_tv_power", false, iconScale,
+        drawButton(c, cell(b.left, b.top, colW, b.height(), 1, gap), appsTriggerIcon(c), "ir_apps_trigger", false, iconScale,
                 new Runnable() {
                     public void run() {
-                        pressButton(c, tvPowerBtn(c), "ir_tv_power");
+                        c.host.openCard("universal_remote", "apps_card", c.entity, c.index);
                     }
                 }, null, 0);
 
@@ -440,7 +501,7 @@ final class UniversalRemotePlugin extends PluginKit.Plugin {
     @Override
     boolean drawCard(String card, final PluginKit.Ctx c) {
         if ("soundbar_card".equals(card)) {
-            drawCardRow(c,
+            drawCardGrid(c,
                     new String[]{sbPowerIcon(c), sbBassDownIcon(c), sbBassUpIcon(c)},
                     new String[]{"Power", "Bass -", "Bass +"},
                     new String[]{"card_sb_power", "card_sb_bass_down", "card_sb_bass_up"},
@@ -452,8 +513,31 @@ final class UniversalRemotePlugin extends PluginKit.Plugin {
             return true;
         }
 
+        if ("apps_card".equals(card)) {
+            List<AppEntry> apps = parseApps(c);
+            int n = apps.size();
+            String[] icons = new String[n];
+            String[] labels = new String[n];
+            String[] flashIds = new String[n];
+            Runnable[] actions = new Runnable[n];
+            for (int i = 0; i < n; i++) {
+                final AppEntry app = apps.get(i);
+                final String fid = "card_app_" + i;
+                icons[i] = app.icon;
+                labels[i] = app.label;
+                flashIds[i] = fid;
+                actions[i] = new Runnable() {
+                    public void run() {
+                        launchApp(c, app.target, fid);
+                    }
+                };
+            }
+            drawCardGrid(c, icons, labels, flashIds, actions);
+            return true;
+        }
+
         if ("tv_card".equals(card)) {
-            drawCardRow(c,
+            drawCardGrid(c,
                     new String[]{tvCardPowerIcon(c), tvSourceIcon(c), tvLeftIcon(c), tvSelectIcon(c), tvRightIcon(c)},
                     new String[]{"Power", "Source", "Left", "Select", "Right"},
                     new String[]{"card_tv_power", "card_tv_source", "card_tv_left", "card_tv_select", "card_tv_right"},
@@ -470,20 +554,36 @@ final class UniversalRemotePlugin extends PluginKit.Plugin {
         return false;
     }
 
-    private void drawCardRow(PluginKit.Ctx c, String[] icons, String[] labels, String[] flashIds, Runnable[] actions) {
-        RectF b = c.box;
+    /** Renders 1-4 items in a single centered row, or 5+ items in a balanced 2-row grid. */
+    private void drawCardGrid(PluginKit.Ctx c, String[] icons, String[] labels, String[] flashIds, Runnable[] actions) {
         int count = icons.length;
+        if (count == 0) return;
+
+        RectF b = c.box;
         float gap = Math.max(c.u, 1.8f * c.mm);
+        int rows = count > 4 ? 2 : 1;
+        int cols = (count + rows - 1) / rows;
+
         float labelSize = Math.min(c.fs * 0.85f, 3.2f * c.mm);
         float labelSpace = labelSize * 1.6f;
 
-        float btnW = (b.width() - (count - 1) * gap) / count;
-        float btnH = Math.min(b.height() - labelSpace - gap, btnW * 1.15f);
-        float totalH = btnH + labelSpace;
-        float top = b.centerY() - totalH / 2f;
+        float cellW = (b.width() - (cols - 1) * gap) / cols;
+        float maxRowH = (b.height() - (rows - 1) * gap) / rows;
+        float btnH = Math.min(maxRowH - labelSpace, cellW * 1.15f);
+        float rowTotalH = btnH + labelSpace;
+        float gridH = rows * rowTotalH + (rows - 1) * gap;
+        float startY = b.centerY() - gridH / 2f;
 
         for (int i = 0; i < count; i++) {
-            RectF r = cell(b.left, top, btnW, btnH, i, gap);
+            int row = i / cols;
+            int col = i % cols;
+            int itemsInRow = (row == rows - 1) ? (count - row * cols) : cols;
+            float rowW = itemsInRow * cellW + (itemsInRow - 1) * gap;
+            float rowStartX = b.centerX() - rowW / 2f;
+
+            float x = rowStartX + col * (cellW + gap);
+            float y = startY + row * (rowTotalH + gap);
+            RectF r = new RectF(x, y, x + cellW, y + btnH);
             drawButton(c, r, icons[i], flashIds[i], false, 0.62f, actions[i], null, 0);
             c.words(labels[i], r.centerX(), r.bottom + labelSize * 1.25f, labelSize, c.dim, c.regular, Paint.Align.CENTER);
         }
