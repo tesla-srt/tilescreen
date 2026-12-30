@@ -24,7 +24,7 @@ import app.tilescreen.core.Json;
  * - Theme-aware swipe touchpad with continuous-repeat safety, API 18 clipPath guard, and reusable Path
  */
 final class UniversalRemotePlugin extends PluginKit.Plugin {
-    UniversalRemotePlugin() { super("universal_remote", "0.4.0"); }
+    UniversalRemotePlugin() { super("universal_remote", "0.4.1"); }
 
     @Override
     String[] tiles() { return new String[]{"remote"}; }
@@ -155,10 +155,22 @@ final class UniversalRemotePlugin extends PluginKit.Plugin {
     }
 
     private static List<ButtonSpec> parseRow(PluginKit.Ctx c, String optionKey, String[] fallback, PlatformMap plat) {
-        String raw = c.option(optionKey, "");
+        Object rawVal = c.options().get(optionKey);
         List<String> tokens = new ArrayList<String>();
-        if (!isEmpty(raw)) {
-            String cleaned = raw.trim();
+        if (rawVal instanceof List<?>) {
+            for (Object item : (List<?>) rawVal) {
+                if (item != null && !isEmpty(item.toString())) {
+                    tokens.add(item.toString().trim());
+                }
+            }
+        } else if (rawVal instanceof Object[]) {
+            for (Object item : (Object[]) rawVal) {
+                if (item != null && !isEmpty(item.toString())) {
+                    tokens.add(item.toString().trim());
+                }
+            }
+        } else if (rawVal instanceof String && !isEmpty((String) rawVal)) {
+            String cleaned = ((String) rawVal).trim();
             if (cleaned.startsWith("[") && cleaned.endsWith("]")) {
                 cleaned = cleaned.substring(1, cleaned.length() - 1);
             }
@@ -691,7 +703,7 @@ final class UniversalRemotePlugin extends PluginKit.Plugin {
         }
 
         final float stepDist = (float) Math.max(3.0, c.number("touchpad_step_mm", 7.0)) * c.mm;
-        final float tapSlop = Math.min(stepDist * 0.45f, 3.0f * c.mm);
+        final float tapSlop = Math.min(stepDist * 0.6f, 5.0f * c.mm);
         final long minIntervalMs = (long) Math.max(50.0, c.number("touchpad_repeat_ms", 140.0));
         final long padHoldMs = (long) Math.max(200.0, c.number("touchpad_hold_ms", 500.0));
         final String padHoldAction = c.option("pad_hold_action", "");
@@ -715,7 +727,7 @@ final class UniversalRemotePlugin extends PluginKit.Plugin {
                         st.anchorY = y;
                         st.startMs = SystemClock.uptimeMillis();
                         st.lastDrawMs = st.startMs;
-                        st.holdDurationMs = isEmpty(padHoldAction) ? 0L : padHoldMs;
+                        st.holdDurationMs = isEmpty(padHoldAction) ? 300L : padHoldMs;
                         st.lastStepMs = 0;
                         final PadState current = st;
                         if (current.holdTimer != null) {
@@ -727,9 +739,7 @@ final class UniversalRemotePlugin extends PluginKit.Plugin {
                         if (!isEmpty(padHoldAction)) {
                             current.holdTimer = new Runnable() {
                                 public void run() {
-                                    long now = SystemClock.uptimeMillis();
-                                    if (current.active && !current.moved && !current.holdFired
-                                            && (now - current.lastDrawMs) <= DRAW_STALE_MS) {
+                                    if (current.active && !current.moved && !current.holdFired) {
                                         current.holdFired = true;
                                         sendAction(c, padHoldAction, remoteId, mediaPlayerId, adbEntity, "pad");
                                     }
