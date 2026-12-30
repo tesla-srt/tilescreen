@@ -285,7 +285,7 @@ final class UniversalRemotePlugin extends PluginKit.Plugin {
     private static String tvPowerBtn(PluginKit.Ctx c)    { return c.option("tv_power_btn", "button.lg_living_room_tv_power_on"); }
     private static String tvSourceBtn(PluginKit.Ctx c)   { return c.option("tv_source_btn", "button.lg_living_room_tv_source_input"); }
     private static String tvLeftBtn(PluginKit.Ctx c)     { return c.option("tv_left_btn", "button.lg_living_room_tv_left"); }
-    private static String tvSelectBtn(PluginKit.Ctx c)   { return c.option("tv_select_btn", "button.lg_living_room_tv_select"); }
+    private static String tvSelectBtn(PluginKit.Ctx c)   { return c.option("tv_select_btn", "button.lg_living_room_tv_select_ok"); }
     private static String tvRightBtn(PluginKit.Ctx c)    { return c.option("tv_right_btn", "button.lg_living_room_tv_right"); }
 
     private static String sbTriggerIcon(PluginKit.Ctx c)   { return c.option("sb_trigger_icon", "speaker"); }
